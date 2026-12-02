@@ -1,4 +1,4 @@
-import { Client, GatewayIntentBits } from 'discord.js'
+import { Client, Events, GatewayIntentBits } from 'discord.js'
 import { loadCommands } from '../handlers/command.handler.js'
 import { loadComponents } from '../handlers/component.handler.js'
 import { loadEvents } from '../handlers/event.handler.js'
@@ -11,14 +11,113 @@ const INTENTS = [
   GatewayIntentBits.GuildVoiceStates
 ]
 
+const HEARTBEAT_INTERVAL = 30_000
+
 const getConfig = () => ({
   token: process.env.DISCORD_TOKEN,
   clientId: process.env.DISCORD_CLIENT_ID,
   restVersion: process.env.REST_VERSION,
-  mongoUrl: process.env.MONGO_URL
+  mongoUrl: process.env.MONGO_URL,
+  uptimeKumaPushUrl: process.env.UPTIME_KUMA_PUSH_URL
 })
 
-const createShutdown = (client, logger) => {
+const createPushMonitor = (client, pushUrl, logger) => {
+  let interval = null
+  let connected = false
+  let hasConnected = false
+  let requestInProgress = false
+  let pendingHeartbeat = null
+
+  if (!pushUrl) {
+    logger.warn('Uptime Kuma Push URL is not configured')
+    return () => {}
+  }
+
+  const sendHeartbeat = async (status, message) => {
+    pendingHeartbeat = { status, message }
+
+    if (requestInProgress) return
+
+    requestInProgress = true
+
+    try {
+      while (pendingHeartbeat) {
+        const heartbeat = pendingHeartbeat
+        pendingHeartbeat = null
+
+        const url = new URL(pushUrl)
+
+        url.searchParams.set('status', heartbeat.status)
+        url.searchParams.set('msg', heartbeat.message)
+        url.searchParams.delete('ping')
+
+        const response = await fetch(url, {
+          method: 'GET',
+          signal: AbortSignal.timeout(10_000)
+        })
+
+        if (!response.ok) {
+          logger.warn(`Uptime Kuma heartbeat failed: HTTP ${response.status}`)
+        }
+      }
+    } catch (error) {
+      logger.warn(`Uptime Kuma heartbeat error: ${error.message}`)
+    } finally {
+      requestInProgress = false
+    }
+  }
+
+  const setGatewayStatus = (status, message) => {
+    connected = status === 'up'
+
+    if (connected) hasConnected = true
+
+    if (hasConnected) {
+      void sendHeartbeat(status, message)
+    }
+  }
+
+  client.once(Events.ClientReady, () => {
+    logger.info('Discord Gateway connected')
+    setGatewayStatus('up', 'Discord Gateway connected')
+  })
+
+  client.on(Events.ShardDisconnect, () => {
+    logger.warn('Discord Gateway disconnected')
+    setGatewayStatus('down', 'Discord Gateway disconnected')
+  })
+
+  client.on(Events.ShardReconnecting, () => {
+    logger.warn('Discord Gateway reconnecting')
+    setGatewayStatus('down', 'Discord Gateway reconnecting')
+  })
+
+  client.on(Events.ShardResume, () => {
+    logger.info('Discord Gateway connection resumed')
+    setGatewayStatus('up', 'Discord Gateway connection resumed')
+  })
+
+  interval = setInterval(() => {
+    if (!hasConnected) return
+
+    const status = connected && client.isReady() ? 'up' : 'down'
+    const message = status === 'up' ? 'Discord Gateway connected' : 'Discord Gateway disconnected'
+
+    void sendHeartbeat(status, message)
+  }, HEARTBEAT_INTERVAL)
+
+  interval.unref()
+
+  logger.info('Uptime Kuma Push Monitor initialized')
+
+  return () => {
+    if (interval) clearInterval(interval)
+    interval = null
+    pendingHeartbeat = null
+  }
+}
+
+const createShutdown = (client, logger, stopPushMonitor) => {
   let isShuttingDown = false
 
   return async reason => {
@@ -26,6 +125,8 @@ const createShutdown = (client, logger) => {
     isShuttingDown = true
 
     logger.warn(`Shutting down... Reason: ${reason}`)
+
+    stopPushMonitor()
 
     await Promise.allSettled([dbService.disconnect(), client.destroy()])
 
@@ -64,7 +165,10 @@ const startBot = async logger => {
 
   const config = getConfig()
   const client = new Client({ intents: INTENTS })
-  const shutdown = createShutdown(client, logger)
+
+  let stopPushMonitor = () => {}
+
+  const shutdown = createShutdown(client, logger, () => stopPushMonitor())
 
   setupProcessListeners(shutdown, logger)
 
@@ -74,7 +178,11 @@ const startBot = async logger => {
 
   const commandData = [...commands.values()].map(command => command.data)
 
-  if (commandData.length) await registerCommands(config, logger, commandData)
+  if (commandData.length) {
+    await registerCommands(config, logger, commandData)
+  }
+
+  stopPushMonitor = createPushMonitor(client, config.uptimeKumaPushUrl, logger)
 
   await client.login(config.token)
 
