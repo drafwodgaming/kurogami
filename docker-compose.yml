@@ -71,9 +71,22 @@ services:
         echo "backup done"
         ls -1t /backups/backup-*.gz | tail -n +31 | xargs -r rm --
 
+  uptime-kuma:
+    image: louislam/uptime-kuma:2
+    container_name: uptime-kuma
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:3001:3001'
+    volumes:
+      - uptime-kuma:/app/data
+    networks:
+      - internal
+
 volumes:
   mongo:
     name: mongodb
+  uptime-kuma:
+    name: uptime-kuma
 
 networks:
   internal:
