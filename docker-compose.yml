@@ -16,6 +16,7 @@ services:
         condition: service_healthy
     networks:
       - internal
+
   mongo:
     image: mongo:8
     container_name: mongodb
@@ -68,7 +69,7 @@ services:
           --archive=/backups/backup-$$(date +%F-%H-%M).gz \
           --gzip
 
-        echo "backup done"
+        echo "MongoDB backup done"
         ls -1t /backups/backup-*.gz | tail -n +31 | xargs -r rm --
 
   uptime-kuma:
@@ -82,6 +83,36 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks:
       - internal
+
+  uptime-kuma-backup:
+    image: alpine:3.22
+    profiles: ['backup']
+    volumes:
+      - uptime-kuma:/data:ro
+      - ./backups:/backups
+    entrypoint:
+      - sh
+      - -c
+      - |
+        set -e
+
+        apk add --no-cache sqlite
+
+        STAMP=$$(date +%F-%H-%M)
+        TMP=$$(mktemp -d)
+        trap 'rm -rf "$$TMP"' EXIT
+
+        echo "Creating Uptime Kuma backup..."
+
+        cp -a /data/. "$$TMP/"
+        rm -f "$$TMP"/kuma.db "$$TMP"/kuma.db-wal "$$TMP"/kuma.db-shm
+
+        sqlite3 /data/kuma.db ".backup '$$TMP/kuma.db'"
+
+        tar -czf "/backups/uptime-kuma-$$STAMP.tar.gz" -C "$$TMP" .
+
+        echo "Uptime Kuma backup done"
+        ls -1t /backups/uptime-kuma-*.tar.gz | tail -n +5 | xargs -r rm --
 
 volumes:
   mongo:
