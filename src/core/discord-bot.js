@@ -82,18 +82,21 @@ const createPushMonitor = (client, pushUrl, logger) => {
     setGatewayStatus('up', 'Discord Gateway connected')
   })
 
-  client.on(Events.ShardDisconnect, () => {
-    logger.warn('Discord Gateway disconnected')
+  client.on(Events.ShardDisconnect, (event, shardId) => {
+    logger.warn(
+      `Discord Gateway disconnected | Shard: ${shardId} | Code: ${event.code} | Reason: ${event.reason || 'No reason provided'}`
+    )
+
     setGatewayStatus('down', 'Discord Gateway disconnected')
   })
 
-  client.on(Events.ShardReconnecting, () => {
-    logger.warn('Discord Gateway reconnecting')
+  client.on(Events.ShardReconnecting, shardId => {
+    logger.warn(`Discord Gateway reconnecting | Shard: ${shardId}`)
     setGatewayStatus('down', 'Discord Gateway reconnecting')
   })
 
-  client.on(Events.ShardResume, () => {
-    logger.info('Discord Gateway connection resumed')
+  client.on(Events.ShardResume, (replayed, shardId) => {
+    logger.info(`Discord Gateway connection resumed | Shard: ${shardId} | Replayed: ${replayed}`)
     setGatewayStatus('up', 'Discord Gateway connection resumed')
   })
 
